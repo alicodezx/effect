@@ -78,6 +78,16 @@ export class ActiveTeardowns {
 }
 
 /**
+ * Reports whether the teardown of the entity or singleton running the current
+ * fiber is in progress. It is bound to the `Sharding` instance that runs the
+ * caller, so a client acquired from another instance still classifies the
+ * caller's interrupts by the caller's own teardowns.
+ *
+ * @internal
+ */
+export const CallerTeardown = Context.Service<() => boolean>("effect/cluster/CallerTeardown")
+
+/**
  * Supplies the teardowns tracked by a `Sharding` instance. Each instance
  * creates its own when this is absent.
  *

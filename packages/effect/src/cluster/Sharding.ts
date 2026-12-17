@@ -47,13 +47,13 @@ import { AlreadyProcessingMessage, EntityNotAssignedToRunner } from "./ClusterEr
 import * as ClusterMetrics from "./ClusterMetrics.ts"
 import { Persisted } from "./ClusterSchema.ts"
 import * as ClusterSchema from "./ClusterSchema.ts"
-import { CurrentAddress, type CurrentRunnerAddress, type Entity, type HandlersFrom } from "./Entity.ts"
+import type { CurrentAddress, CurrentRunnerAddress, Entity, HandlersFrom } from "./Entity.ts"
 import type { EntityAddress } from "./EntityAddress.ts"
 import { make as makeEntityAddress } from "./EntityAddress.ts"
 import type { EntityId } from "./EntityId.ts"
 import { make as makeEntityId } from "./EntityId.ts"
 import * as Envelope from "./Envelope.ts"
-import { ActiveTeardowns, CurrentActiveTeardowns } from "./internal/activeTeardowns.ts"
+import { ActiveTeardowns, CallerTeardown, CurrentActiveTeardowns } from "./internal/activeTeardowns.ts"
 import * as ClusterAbandon from "./internal/clusterAbandon.ts"
 import * as EntityManager from "./internal/entityManager.ts"
 import { EntityReaper } from "./internal/entityReaper.ts"
@@ -1759,12 +1759,10 @@ const make = Effect.gen(function*() {
                 return Effect.void
               }
               // for durable messages, we ignore interrupts on shutdown or as a
-              // result of a shard being resassigned
-              const caller = Context.getOption(entry.context, CurrentAddress).valueOrUndefined
-              const singletonShard = Context.getOption(entry.context, SingletonShardTag).valueOrUndefined
+              // result of the caller's entity or singleton being torn down by
+              // the Sharding instance that runs it
               const isTransientInterrupt = MutableRef.get(isShutdown) ||
-                (caller !== undefined && activeTeardowns.isActive(caller)) ||
-                (singletonShard !== undefined && activeTeardowns.isShardActive(singletonShard))
+                Context.getOrUndefined(entry.context, CallerTeardown)?.() === true
               if (isTransientInterrupt && Context.get(entry.message.annotations, Persisted)) {
                 return Effect.void
               }
@@ -1935,7 +1933,9 @@ const make = Effect.gen(function*() {
         Effect.andThen(Effect.never),
         Effect.scoped,
         Effect.provideService(CurrentLogAnnotations, {}),
-        Effect.provideContext(Context.add(services, SingletonShardTag, address.shardId)),
+        Effect.provideContext(
+          Context.add(services, CallerTeardown, () => activeTeardowns.isShardActive(address.shardId))
+        ),
         Effect.orDie,
         Effect.interruptible
       ) as Effect.Effect<never>
@@ -2259,4 +2259,3 @@ export const layer: Layer.Layer<
 // Utilities
 
 const ClientAddressTag = Context.Service<EntityAddress>("effect/cluster/Sharding/ClientAddress")
-const SingletonShardTag = Context.Service<ShardId>("effect/cluster/Sharding/SingletonShard")

@@ -3497,6 +3497,35 @@ describe.concurrent("Sharding active teardowns", () => {
       }).pipe(Effect.provide(parent.pipe(Layer.provideMerge(TestSharding))))
     }))
 
+  it.effect("keeps a persisted call from another instance's entity when that instance shuts down", () =>
+    Effect.gen(function*() {
+      const Parent = Entity.make("CrossInstanceParent", [Rpc.make("Run")])
+      const driver = yield* MessageStorage.MemoryDriver
+      const state = yield* TestEntityState
+      // The client belongs to this instance, the caller to the other one.
+      const child = (yield* TestEntity.client)("child")
+      yield* TestClock.adjust(1)
+      const scope = yield* Scope.make()
+      // Fresh, so the caller's instance is not shared through the layer memo map.
+      const other = yield* Layer.buildWithScope(
+        Layer.fresh(TransactionSharding(Parent.toLayer(Effect.gen(function*() {
+          yield* child.Never().pipe(Effect.forkScoped)
+          return Parent.of({ Run: () => Effect.void })
+        })))),
+        scope
+      )
+      yield* TestClock.adjust(1)
+      yield* (yield* Parent.client.pipe(Effect.provide(other)))("parent").Run()
+      yield* Queue.take(state.envelopes)
+
+      yield* Scope.close(scope, Exit.void)
+      yield* TestClock.adjust(1)
+      assert.deepStrictEqual(
+        { journaled: journalInterrupts(driver), delivered: Queue.sizeUnsafe(state.interrupts) },
+        { journaled: 0, delivered: 0 }
+      )
+    }).pipe(Effect.provide(TestSharding)))
+
   it.effect("forwards interrupts from an external same-node caller", () =>
     Effect.gen(function*() {
       const driver = yield* MessageStorage.MemoryDriver
