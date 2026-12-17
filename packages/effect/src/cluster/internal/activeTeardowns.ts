@@ -88,6 +88,17 @@ export class ActiveTeardowns {
 export const CallerTeardown = Context.Service<() => boolean>("effect/cluster/CallerTeardown")
 
 /**
+ * Binds the teardown check of a nested entity or singleton. The check of the
+ * enclosing caller is kept, as its teardown also stops the nested one.
+ *
+ * @internal
+ */
+export const addCallerTeardown = <R>(context: Context.Context<R>, isActive: () => boolean): Context.Context<R> => {
+  const enclosing = Context.getOrUndefined(context, CallerTeardown)
+  return Context.add(context, CallerTeardown, enclosing ? () => isActive() || enclosing() : isActive)
+}
+
+/**
  * Supplies the teardowns tracked by a `Sharding` instance. Each instance
  * creates its own when this is absent.
  *

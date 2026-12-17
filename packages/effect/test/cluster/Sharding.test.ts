@@ -3348,6 +3348,37 @@ describe.concurrent("Sharding active teardowns", () => {
       assert.strictEqual(journalInterrupts(driver), 0)
     }).pipe(Effect.provide(ActiveTeardownSharding({ entityMaxIdleTime: 1 }))))
 
+  it.effect("swallows persisted interrupts from a singleton stopped by its idle-reaped entity", () =>
+    Effect.gen(function*() {
+      const Caller = Entity.make("ActiveTeardownSingletonCaller", [Rpc.make("Arm")])
+      const stopped = yield* Deferred.make<void>()
+      const caller = Caller.toLayer(Effect.gen(function*() {
+        const sharding = yield* Sharding.Sharding
+        const receiver = yield* TestEntity.client
+        yield* sharding.registerSingleton(
+          "ActiveTeardownSingleton",
+          receiver("nested-target").Never().pipe(Effect.ensuring(Deferred.done(stopped, Exit.void)))
+        )
+        return { Arm: () => Effect.void }
+      }))
+      yield* Effect.gen(function*() {
+        yield* TestClock.adjust(1)
+        const driver = yield* MessageStorage.MemoryDriver
+        const state = yield* TestEntityState
+        const sharding = yield* Sharding.Sharding
+        yield* (yield* Caller.client)("1").Arm()
+        yield* Queue.take(state.envelopes)
+
+        yield* waitForIdleReap(sharding, 1)
+        assert.isTrue(yield* Deferred.isDone(stopped))
+        yield* TestClock.adjust(1)
+        assert.deepStrictEqual(
+          { journaled: journalInterrupts(driver), delivered: Queue.sizeUnsafe(state.interrupts) },
+          { journaled: 0, delivered: 0 }
+        )
+      }).pipe(Effect.provide(caller.pipe(Layer.provideMerge(ActiveTeardownSharding({ entityMaxIdleTime: 1 })))))
+    }))
+
   it.effect("swallows persisted interrupts when the caller's shard is released", () =>
     Effect.gen(function*() {
       const storageState = makeFailoverStorageState()
@@ -6458,7 +6489,6 @@ const waitForSingletonOwnership = Effect.fnUntraced(function*(
   assert.strictEqual(sharding.hasShardId(singletonShard), owned)
 })
 
-// These tests share the internal teardown registry, so do not run concurrently.
 describe("Sharding singleton cancellation", { concurrent: false }, () => {
   it.effect("cancels explicitly but abandons a singleton child RPC on reassignment", () =>
     Effect.gen(function*() {

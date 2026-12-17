@@ -53,7 +53,12 @@ import { make as makeEntityAddress } from "./EntityAddress.ts"
 import type { EntityId } from "./EntityId.ts"
 import { make as makeEntityId } from "./EntityId.ts"
 import * as Envelope from "./Envelope.ts"
-import { ActiveTeardowns, CallerTeardown, CurrentActiveTeardowns } from "./internal/activeTeardowns.ts"
+import {
+  ActiveTeardowns,
+  addCallerTeardown,
+  CallerTeardown,
+  CurrentActiveTeardowns
+} from "./internal/activeTeardowns.ts"
 import * as ClusterAbandon from "./internal/clusterAbandon.ts"
 import * as EntityManager from "./internal/entityManager.ts"
 import { EntityReaper } from "./internal/entityReaper.ts"
@@ -1933,9 +1938,7 @@ const make = Effect.gen(function*() {
         Effect.andThen(Effect.never),
         Effect.scoped,
         Effect.provideService(CurrentLogAnnotations, {}),
-        Effect.provideContext(
-          Context.add(services, CallerTeardown, () => activeTeardowns.isShardActive(address.shardId))
-        ),
+        Effect.provideContext(addCallerTeardown(services, () => activeTeardowns.isShardActive(address.shardId))),
         Effect.orDie,
         Effect.interruptible
       ) as Effect.Effect<never>
