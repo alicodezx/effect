@@ -1966,7 +1966,14 @@ const make = Effect.gen(function*() {
           MutableHashMap.remove(singletons.get(address.shardId)!, address)
           stoppedByRegistrarTeardown = registrarTeardown?.() === true
           return stopSingletonUnsafe(address, false)
-        })).pipe(Effect.flatten)
+        })).pipe(
+          Effect.flatten,
+          // Fibers that outlive the singleton keep its context, so the stop
+          // must not count as teardown once it has finished
+          Effect.ensuring(Effect.sync(() => {
+            stoppedByRegistrarTeardown = false
+          }))
+        )
       )
     },
     withSingletonLock

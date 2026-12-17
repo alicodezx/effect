@@ -6693,6 +6693,57 @@ describe("Sharding singleton cancellation", { concurrent: false }, () => {
       )
     }))
 
+  it.effect("forwards cancellation from a fiber that outlives a nested singleton stopped by its registrar", () =>
+    Effect.gen(function*() {
+      const outerState = makeSingletonStorageState()
+      const innerState = makeSingletonStorageState()
+      const outerContext = yield* Layer.build(Layer.fresh(SingletonReassignmentSharding(outerState)))
+      const innerContext = yield* Layer.build(Layer.fresh(SingletonReassignmentSharding(innerState)))
+      const outer = Context.get(outerContext, Sharding.Sharding)
+      const inner = Context.get(innerContext, Sharding.Sharding)
+      const driver = Context.get(innerContext, MessageStorage.MemoryDriver)
+      const state = Context.get(innerContext, TestEntityState)
+      const client = (yield* TestEntity.client.pipe(Effect.provide(innerContext)))("nested-target")
+      const scope = yield* Effect.scope
+      const runLater = Latch.makeUnsafe()
+      const survivorReady = yield* Deferred.make<Fiber.Fiber<void, unknown>>()
+      const stopped = yield* Deferred.make<void>()
+      yield* waitForSingletonOwnership(outer, true)
+      yield* waitForSingletonOwnership(inner, true)
+      yield* outer.registerSingleton(
+        "outer",
+        inner.registerSingleton(
+          "inner",
+          Effect.gen(function*() {
+            // This fiber keeps the inner singleton's context after it stops.
+            const survivor = yield* runLater.await.pipe(
+              Effect.andThen(client.Never()),
+              Effect.forkIn(scope, { startImmediately: true })
+            )
+            yield* Deferred.succeed(survivorReady, survivor)
+            return yield* Effect.never
+          }).pipe(Effect.ensuring(Deferred.succeed(stopped, void 0))),
+          { shardGroup: "singleton" }
+        ),
+        { shardGroup: "singleton" }
+      )
+      const survivor = yield* Deferred.await(survivorReady)
+      outerState.assignSelf = false
+      yield* waitForSingletonOwnership(outer, false)
+      yield* Deferred.await(stopped)
+      yield* TestClock.adjust(10)
+
+      // Both teardowns are over, so an explicit cancellation must be forwarded.
+      yield* runLater.open
+      yield* Queue.take(state.envelopes)
+      yield* Fiber.interrupt(survivor)
+      yield* TestClock.adjust(1)
+      assert.deepStrictEqual(
+        { journaled: journalInterrupts(driver), delivered: Queue.sizeUnsafe(state.interrupts) },
+        { journaled: 1, delivered: 1 }
+      )
+    }))
+
   it.effect("forwards cancellation from an independently scoped singleton while its registrar loses its shard", () =>
     Effect.gen(function*() {
       const outerState = makeSingletonStorageState()
