@@ -6654,6 +6654,148 @@ describe("Sharding singleton cancellation", { concurrent: false }, () => {
         assert.strictEqual(duringFinalization, 0, "teardown must include singleton finalizers")
       }).pipe(Effect.provide(withActiveTeardowns(SingletonReassignmentSharding(storageState))), Effect.scoped)
     }))
+
+  it.effect("keeps a nested singleton's persisted call when its registering singleton loses its shard", () =>
+    Effect.gen(function*() {
+      const outerState = makeSingletonStorageState()
+      const innerState = makeSingletonStorageState()
+      const outerContext = yield* Layer.build(Layer.fresh(SingletonReassignmentSharding(outerState)))
+      const innerContext = yield* Layer.build(Layer.fresh(SingletonReassignmentSharding(innerState)))
+      const outer = Context.get(outerContext, Sharding.Sharding)
+      const inner = Context.get(innerContext, Sharding.Sharding)
+      const driver = Context.get(innerContext, MessageStorage.MemoryDriver)
+      const state = Context.get(innerContext, TestEntityState)
+      const client = (yield* TestEntity.client.pipe(Effect.provide(innerContext)))("nested-target")
+      const stopped = yield* Deferred.make<void>()
+      yield* waitForSingletonOwnership(outer, true)
+      yield* waitForSingletonOwnership(inner, true)
+      // The inner singleton is registered with the outer singleton's scope, so
+      // the outer teardown stops it.
+      yield* outer.registerSingleton(
+        "outer",
+        inner.registerSingleton(
+          "inner",
+          client.Never().pipe(Effect.ensuring(Deferred.succeed(stopped, void 0))),
+          { shardGroup: "singleton" }
+        ),
+        { shardGroup: "singleton" }
+      )
+      yield* Queue.take(state.envelopes)
+      outerState.assignSelf = false
+      yield* waitForSingletonOwnership(outer, false)
+      yield* Deferred.await(stopped)
+      yield* TestClock.adjust(10)
+      assert.isTrue(inner.hasShardId(singletonShard))
+      assert.isTrue(inner.hasShardId(destinationShard))
+      assert.deepStrictEqual(
+        { journaled: journalInterrupts(driver), delivered: Queue.sizeUnsafe(state.interrupts) },
+        { journaled: 0, delivered: 0 }
+      )
+    }))
+
+  it.effect("forwards cancellation from an independently scoped singleton while its registrar loses its shard", () =>
+    Effect.gen(function*() {
+      const outerState = makeSingletonStorageState()
+      const innerState = makeSingletonStorageState()
+      const outerContext = yield* Layer.build(Layer.fresh(SingletonReassignmentSharding(outerState)))
+      const innerContext = yield* Layer.build(Layer.fresh(SingletonReassignmentSharding(innerState)))
+      const outer = Context.get(outerContext, Sharding.Sharding)
+      const inner = Context.get(innerContext, Sharding.Sharding)
+      const driver = Context.get(innerContext, MessageStorage.MemoryDriver)
+      const state = Context.get(innerContext, TestEntityState)
+      const client = (yield* TestEntity.client.pipe(Effect.provide(innerContext)))("nested-target")
+      const closing = Latch.makeUnsafe()
+      const release = Latch.makeUnsafe()
+      const scope = yield* Effect.scope
+      const childReady = yield* Deferred.make<Fiber.Fiber<void, unknown>>()
+      yield* waitForSingletonOwnership(outer, true)
+      yield* waitForSingletonOwnership(inner, true)
+      yield* outer.registerSingleton(
+        "outer",
+        inner.registerSingleton(
+          "inner",
+          Effect.gen(function*() {
+            const child = yield* client.Never().pipe(Effect.forkChild({ startImmediately: true }))
+            yield* Deferred.succeed(childReady, child)
+            return yield* Effect.never
+          }),
+          { shardGroup: "singleton" }
+        ).pipe(
+          Scope.provide(scope),
+          Effect.andThen(Effect.never),
+          Effect.ensuring(Effect.andThen(closing.open, release.await))
+        ),
+        { shardGroup: "singleton" }
+      )
+      yield* Queue.take(state.envelopes)
+      yield* Effect.addFinalizer(() => release.open)
+      outerState.assignSelf = false
+      yield* TestClock.adjust(1000)
+      yield* closing.await
+      yield* Fiber.interrupt(yield* Deferred.await(childReady)).pipe(Effect.ensuring(release.open))
+      yield* waitForSingletonOwnership(outer, false)
+      yield* TestClock.adjust(10)
+      assert.isTrue(inner.hasShardId(singletonShard))
+      assert.isTrue(inner.hasShardId(destinationShard))
+      assert.deepStrictEqual(
+        { journaled: journalInterrupts(driver), delivered: Queue.sizeUnsafe(state.interrupts) },
+        { journaled: 1, delivered: 1 }
+      )
+    }))
+
+  it.effect("forwards cancellation from an independently scoped entity while its registering singleton loses its shard", () =>
+    Effect.gen(function*() {
+      const Parent = Entity.make("SingletonRegisteredParent", [Rpc.make("Run")])
+      const outerState = makeSingletonStorageState()
+      const innerState = makeSingletonStorageState()
+      const outerContext = yield* Layer.build(Layer.fresh(SingletonReassignmentSharding(outerState)))
+      const innerContext = yield* Layer.build(Layer.fresh(SingletonReassignmentSharding(innerState)))
+      const outer = Context.get(outerContext, Sharding.Sharding)
+      const inner = Context.get(innerContext, Sharding.Sharding)
+      const driver = Context.get(innerContext, MessageStorage.MemoryDriver)
+      const state = Context.get(innerContext, TestEntityState)
+      const child = (yield* TestEntity.client.pipe(Effect.provide(innerContext)))("nested-target")
+      const closing = Latch.makeUnsafe()
+      const release = Latch.makeUnsafe()
+      const registered = Latch.makeUnsafe()
+      const scope = yield* Effect.scope
+      yield* waitForSingletonOwnership(outer, true)
+      yield* waitForSingletonOwnership(inner, true)
+      // The singleton registers Parent in the inner instance with that
+      // instance's scope, so the singleton's teardown must not reach Parent.
+      yield* outer.registerSingleton(
+        "registrar",
+        inner.registerEntity(
+          Parent,
+          Effect.succeed(Parent.of({
+            Run: Effect.fnUntraced(function*() {
+              const request = yield* child.Never().pipe(Effect.forkChild)
+              yield* Queue.take(state.envelopes)
+              yield* Fiber.interrupt(request)
+            })
+          }))
+        ).pipe(
+          Scope.provide(scope),
+          Effect.andThen(registered.open),
+          Effect.andThen(Effect.never),
+          Effect.ensuring(Effect.andThen(closing.open, release.await))
+        ),
+        { shardGroup: "singleton" }
+      )
+      yield* registered.await
+      yield* Effect.addFinalizer(() => release.open)
+      outerState.assignSelf = false
+      yield* TestClock.adjust(1000)
+      yield* closing.await
+      const parent = (yield* Parent.client.pipe(Effect.provide(innerContext)))("parent")
+      yield* parent.Run().pipe(Effect.ensuring(release.open))
+      yield* waitForSingletonOwnership(outer, false)
+      yield* TestClock.adjust(10)
+      assert.deepStrictEqual(
+        { journaled: journalInterrupts(driver), delivered: Queue.sizeUnsafe(state.interrupts) },
+        { journaled: 1, delivered: 1 }
+      )
+    }))
 })
 
 const PendingLockSharding = (storageState: FailoverStorageState) =>

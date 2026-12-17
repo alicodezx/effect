@@ -44,7 +44,7 @@ import type { ShardId } from "../ShardId.ts"
 import type { Sharding } from "../Sharding.ts"
 import { ShardingConfig } from "../ShardingConfig.ts"
 import * as Snowflake from "../Snowflake.ts"
-import { type ActiveTeardowns, EntityTeardown } from "./activeTeardowns.ts"
+import { type ActiveTeardowns, CallerTeardown } from "./activeTeardowns.ts"
 import * as ClusterAbandon from "./clusterAbandon.ts"
 import { CurrentActivationScope, CurrentRetirementLatch } from "./entityActivation.ts"
 import { EntityReaper } from "./entityReaper.ts"
@@ -366,7 +366,7 @@ export const make = Effect.fnUntraced(function*<
         let isShuttingDown = false
 
         const handlerContext = context.pipe(
-          Context.add(EntityTeardown, () => options.activeTeardowns.isActive(address)),
+          Context.add(CallerTeardown, () => options.activeTeardowns.isActive(address)),
           Context.add(CurrentAddress, address),
           Context.add(CurrentRunnerAddress, options.runnerAddress),
           Context.add(KeepAliveLatch, keepAliveLatch),

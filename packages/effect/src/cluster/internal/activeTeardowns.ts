@@ -78,23 +78,20 @@ export class ActiveTeardowns {
 }
 
 /**
- * Reports whether the teardown of the entity running the current fiber is in
- * progress. It is bound to the `Sharding` instance that runs the entity, so a
- * client acquired from another instance still classifies the caller's
- * interrupts by the caller's own teardowns. A nested entity replaces it.
+ * Reports whether the entity or singleton running the current fiber is being
+ * torn down, so its interrupts are transient. It is bound to the `Sharding`
+ * instance that runs the entity or singleton, so a client acquired from another
+ * instance still classifies the caller's interrupts by the caller's own
+ * teardowns.
+ *
+ * Every entity and singleton replaces it. A singleton stopped because its
+ * registration scope closed also reports the teardown of the caller that
+ * registered it, so registrations made with an independent scope are not
+ * affected by that caller's teardown.
  *
  * @internal
  */
-export const EntityTeardown = Context.Service<() => boolean>("effect/cluster/EntityTeardown")
-
-/**
- * Reports whether the teardown of the singleton running the current fiber is in
- * progress, bound to the `Sharding` instance that runs the singleton. A nested
- * singleton replaces it.
- *
- * @internal
- */
-export const SingletonTeardown = Context.Service<() => boolean>("effect/cluster/SingletonTeardown")
+export const CallerTeardown = Context.Service<() => boolean>("effect/cluster/CallerTeardown")
 
 /**
  * Supplies the teardowns tracked by a `Sharding` instance. Each instance

@@ -53,12 +53,7 @@ import { make as makeEntityAddress } from "./EntityAddress.ts"
 import type { EntityId } from "./EntityId.ts"
 import { make as makeEntityId } from "./EntityId.ts"
 import * as Envelope from "./Envelope.ts"
-import {
-  ActiveTeardowns,
-  CurrentActiveTeardowns,
-  EntityTeardown,
-  SingletonTeardown
-} from "./internal/activeTeardowns.ts"
+import { ActiveTeardowns, CallerTeardown, CurrentActiveTeardowns } from "./internal/activeTeardowns.ts"
 import * as ClusterAbandon from "./internal/clusterAbandon.ts"
 import * as EntityManager from "./internal/entityManager.ts"
 import { EntityReaper } from "./internal/entityReaper.ts"
@@ -1767,8 +1762,7 @@ const make = Effect.gen(function*() {
               // result of the caller's entity or singleton being torn down by
               // the Sharding instance that runs it
               const isTransientInterrupt = MutableRef.get(isShutdown) ||
-                Context.getOrUndefined(entry.context, EntityTeardown)?.() === true ||
-                Context.getOrUndefined(entry.context, SingletonTeardown)?.() === true
+                Context.getOrUndefined(entry.context, CallerTeardown)?.() === true
               if (isTransientInterrupt && Context.get(entry.message.annotations, Persisted)) {
                 return Effect.void
               }
@@ -1935,12 +1929,20 @@ const make = Effect.gen(function*() {
       }
 
       const services = yield* Effect.context<never>()
+      // When the registration scope closes during the registering caller's
+      // teardown, stopping the singleton is part of that teardown
+      const registrarTeardown = Context.getOrUndefined(services, CallerTeardown)
+      let stoppedByRegistrarTeardown = false
       const wrappedRun = run.pipe(
         Effect.andThen(Effect.never),
         Effect.scoped,
         Effect.provideService(CurrentLogAnnotations, {}),
         Effect.provideContext(
-          Context.add(services, SingletonTeardown, () => activeTeardowns.isShardActive(address.shardId))
+          Context.add(
+            services,
+            CallerTeardown,
+            () => stoppedByRegistrarTeardown || activeTeardowns.isShardActive(address.shardId)
+          )
         ),
         Effect.orDie,
         Effect.interruptible
@@ -1962,6 +1964,7 @@ const make = Effect.gen(function*() {
       yield* Effect.addFinalizer(() =>
         withSingletonLock(Effect.sync(() => {
           MutableHashMap.remove(singletons.get(address.shardId)!, address)
+          stoppedByRegistrarTeardown = registrarTeardown?.() === true
           return stopSingletonUnsafe(address, false)
         })).pipe(Effect.flatten)
       )
