@@ -55,9 +55,9 @@ import { make as makeEntityId } from "./EntityId.ts"
 import * as Envelope from "./Envelope.ts"
 import {
   ActiveTeardowns,
-  addCallerTeardown,
-  CallerTeardown,
-  CurrentActiveTeardowns
+  CurrentActiveTeardowns,
+  EntityTeardown,
+  SingletonTeardown
 } from "./internal/activeTeardowns.ts"
 import * as ClusterAbandon from "./internal/clusterAbandon.ts"
 import * as EntityManager from "./internal/entityManager.ts"
@@ -1767,7 +1767,8 @@ const make = Effect.gen(function*() {
               // result of the caller's entity or singleton being torn down by
               // the Sharding instance that runs it
               const isTransientInterrupt = MutableRef.get(isShutdown) ||
-                Context.getOrUndefined(entry.context, CallerTeardown)?.() === true
+                Context.getOrUndefined(entry.context, EntityTeardown)?.() === true ||
+                Context.getOrUndefined(entry.context, SingletonTeardown)?.() === true
               if (isTransientInterrupt && Context.get(entry.message.annotations, Persisted)) {
                 return Effect.void
               }
@@ -1938,7 +1939,9 @@ const make = Effect.gen(function*() {
         Effect.andThen(Effect.never),
         Effect.scoped,
         Effect.provideService(CurrentLogAnnotations, {}),
-        Effect.provideContext(addCallerTeardown(services, () => activeTeardowns.isShardActive(address.shardId))),
+        Effect.provideContext(
+          Context.add(services, SingletonTeardown, () => activeTeardowns.isShardActive(address.shardId))
+        ),
         Effect.orDie,
         Effect.interruptible
       ) as Effect.Effect<never>

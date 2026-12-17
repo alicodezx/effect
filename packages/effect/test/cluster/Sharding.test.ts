@@ -3557,6 +3557,52 @@ describe.concurrent("Sharding active teardowns", () => {
       )
     }).pipe(Effect.provide(TestSharding)))
 
+  it.effect("forwards cancellation from an entity another instance's entity registered here", () =>
+    Effect.gen(function*() {
+      const Registrar = Entity.make("CrossInstanceRegistrar", [Rpc.make("Install")])
+      const Parent = Entity.make("CrossInstanceRegisteredParent", [Rpc.make("Run")])
+      const sharding = yield* Sharding.Sharding
+      const scope = yield* Effect.scope
+      const driver = yield* MessageStorage.MemoryDriver
+      const state = yield* TestEntityState
+      const child = (yield* TestEntity.client)("child")
+      const closing = Latch.makeUnsafe()
+      const release = Latch.makeUnsafe()
+      // The registrar runs in the other instance but registers Parent here,
+      // with this instance's scope, so its teardown must not reach Parent.
+      const registrar = Registrar.toLayer(Effect.gen(function*() {
+        yield* Effect.addFinalizer(() => Effect.andThen(closing.open, release.await))
+        return Registrar.of({
+          Install: () =>
+            sharding.registerEntity(
+              Parent,
+              Effect.succeed(Parent.of({
+                Run: Effect.fnUntraced(function*() {
+                  const request = yield* child.Never().pipe(Effect.forkChild)
+                  yield* Queue.take(state.envelopes)
+                  yield* Fiber.interrupt(request)
+                })
+              }))
+            ).pipe(Scope.provide(scope))
+        })
+      }))
+      yield* TestClock.adjust(1)
+      const otherScope = yield* Scope.make()
+      const other = yield* Layer.buildWithScope(Layer.fresh(TransactionSharding(registrar)), otherScope)
+      yield* TestClock.adjust(1)
+      yield* (yield* Registrar.client.pipe(Effect.provide(other)))("registrar").Install()
+
+      const shutdown = yield* Scope.close(otherScope, Exit.void).pipe(Effect.forkChild)
+      yield* closing.await
+      yield* (yield* Parent.client)("parent").Run().pipe(Effect.ensuring(release.open))
+      yield* Fiber.join(shutdown)
+      yield* TestClock.adjust(1)
+      assert.deepStrictEqual(
+        { journaled: journalInterrupts(driver), delivered: Queue.sizeUnsafe(state.interrupts) },
+        { journaled: 1, delivered: 1 }
+      )
+    }).pipe(Effect.provide(TestSharding)))
+
   it.effect("forwards interrupts from an external same-node caller", () =>
     Effect.gen(function*() {
       const driver = yield* MessageStorage.MemoryDriver
